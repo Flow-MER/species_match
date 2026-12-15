@@ -1,6 +1,4 @@
-# Project Title
-
-Species Name Matcher
+# Species Name Matcher
 
 ## Summary
 
