@@ -38,6 +38,7 @@ MATCH_COLUMNS = [
 
 
 def _present(value: Any) -> bool:
+    """Return whether a scalar contains a nonblank value."""
     if value is None:
         return False
     try:
@@ -47,12 +48,14 @@ def _present(value: Any) -> bool:
 
 
 def _key(value: Any) -> str | None:
+    """Return a whitespace-normalized, case-insensitive name key."""
     if not _present(value):
         return None
     return " ".join(str(value).split()).casefold()
 
 
 def _identifier_key(value: Any) -> str | None:
+    """Normalize an identifier for comparisons without changing its display value."""
     if not _present(value):
         return None
     if isinstance(value, float) and value.is_integer():
@@ -61,10 +64,12 @@ def _identifier_key(value: Any) -> str | None:
 
 
 def _is_approved(value: Any) -> bool:
+    """Interpret legacy approval cells as boolean decisions."""
     return value is True or str(value).strip().casefold() in {"true", "yes", "1", "approved"}
 
 
 def _normalise_status(value: Any) -> str:
+    """Return a supported dictionary status, defaulting blank cells to unapproved."""
     if not _present(value):
         return "unapproved"
     status = str(value).strip().casefold()
@@ -76,6 +81,7 @@ def _normalise_status(value: Any) -> str:
 
 
 def _optional_source_columns(settings: Any, source: pd.DataFrame) -> dict[str, str]:
+    """Map configured source-name roles to columns that exist in the source frame."""
     columns = {
         "scientific": getattr(settings, "source_sci_name", ""),
         "common": getattr(settings, "source_com_name", ""),
@@ -91,6 +97,7 @@ def _optional_source_columns(settings: Any, source: pd.DataFrame) -> dict[str, s
 
 
 def _source_name_values(value: Any, role: str) -> list[str]:
+    """Return one name, or split alternate-name cells into individual names."""
     if not _present(value):
         return []
     if role in {"alt_scientific", "alt_common"}:
@@ -99,6 +106,7 @@ def _source_name_values(value: Any, role: str) -> list[str]:
 
 
 def _taxon_index(master: pd.DataFrame, settings: Any) -> dict[str, pd.Series]:
+    """Validate required master fields and index rows by unique, nonblank taxon ID."""
     taxon_id_column = settings.master_taxon_id
     required = {settings.master_sci_name, settings.master_com_name, taxon_id_column}
     missing = required - set(master.columns)
@@ -125,6 +133,7 @@ def _taxon_index(master: pd.DataFrame, settings: Any) -> dict[str, pd.Series]:
 
 
 def _build_row_index(rows: list[dict[str, Any]]) -> dict[tuple[str | None, str], int]:
+    """Index translation records by normalized name/type, rejecting duplicates."""
     index: dict[tuple[str | None, str], int] = {}
     for row_index, row in enumerate(rows):
         pair = _translation_key(row)
@@ -137,6 +146,7 @@ def _build_row_index(rows: list[dict[str, Any]]) -> dict[tuple[str | None, str],
 
 
 def _master_name_index(master: pd.DataFrame, column: str) -> dict[str, list[pd.Series]]:
+    """Index normalized master names while preserving duplicate-name evidence."""
     index: dict[str, list[pd.Series]] = {}
     if column not in master:
         return index
@@ -148,6 +158,7 @@ def _master_name_index(master: pd.DataFrame, column: str) -> dict[str, list[pd.S
 
 
 def _master_indexes(master: pd.DataFrame, settings: Any) -> dict[str, Any]:
+    """Build run indexes under the ``taxon``, ``scientific``, and ``common`` keys."""
     return {
         "taxon": _taxon_index(master, settings),
         "scientific": _master_name_index(master, settings.master_sci_name),
@@ -156,6 +167,7 @@ def _master_indexes(master: pd.DataFrame, settings: Any) -> dict[str, Any]:
 
 
 def _master_values(row: pd.Series | None, settings: Any) -> dict[str, Any]:
+    """Return dictionary lookup fields for a master row, or blanks when unresolved."""
     if row is None:
         return dict.fromkeys(MATCH_COLUMNS, pd.NA)
     family_column = getattr(settings, "master_family_name", "")
@@ -168,11 +180,13 @@ def _master_values(row: pd.Series | None, settings: Any) -> dict[str, Any]:
 
 
 def _master_row_for_id(value: Any, taxon_index: dict[str, pd.Series]) -> pd.Series | None:
+    """Resolve an identifier through the validated master index."""
     key = _identifier_key(value)
     return taxon_index.get(key) if key is not None else None
 
 
 def _read_dictionary(path: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Read available translations and legacy rejects sheets from a workbook."""
     if not path.exists():
         return pd.DataFrame(columns=TRANSLATION_COLUMNS), pd.DataFrame()
     with pd.ExcelFile(path) as workbook:
@@ -195,6 +209,7 @@ def _upgrade_translations(
     settings: Any,
     master_indexes: dict[str, Any],
 ) -> pd.DataFrame:
+    """Migrate legacy rows and refresh lookup fields from the current master indexes."""
     taxon_index = master_indexes["taxon"]
     master_scientific = master_indexes["scientific"]
     rows: list[dict[str, Any]] = []
@@ -253,6 +268,7 @@ def _upgrade_translations(
 
 
 def _append_note(existing: Any, note: str) -> Any:
+    """Add a note once while preserving the dictionary's semicolon-separated format."""
     notes = _split_values(existing)
     if note not in notes:
         notes.append(note)
@@ -264,6 +280,7 @@ def _seed_master_names(
     master: pd.DataFrame,
     settings: Any,
 ) -> pd.DataFrame:
+    """Ensure current master names have dictionary rows and exact-match evidence."""
     master_name_fields = [
         (settings.master_sci_name, "scientific"),
         (settings.master_com_name, "common"),
@@ -275,6 +292,7 @@ def _seed_master_names(
             if key is not None:
                 master_names.setdefault((key, name_type), []).append((master_column, master_row))
 
+    # Seed from the master even when a name is absent from this source run.
     rows = translations.to_dict("records")
     row_indices = _build_row_index(rows)
 
@@ -338,16 +356,19 @@ def _seed_master_names(
 
 
 def _split_values(value: Any) -> list[str]:
+    """Split a dictionary list cell into its nonblank semicolon-delimited values."""
     if not _present(value):
         return []
     return [part.strip() for part in str(value).split("; ") if part.strip()]
 
 
 def _join_values(values: list[str]) -> str | Any:
+    """Join distinct nonblank values in the dictionary's semicolon-delimited format."""
     return "; ".join(dict.fromkeys(value for value in values if _present(value))) or pd.NA
 
 
 def _translation_key(row: pd.Series | dict[str, Any]) -> tuple[str | None, str]:
+    """Return the normalized name/type identity shared by dictionary operations."""
     return (_key(row.get("source_name")), str(row.get("name_type", "")).strip().casefold())
 
 
@@ -357,6 +378,7 @@ def _accumulate_names(
     settings: Any,
     master_indexes: dict[str, Any],
 ) -> pd.DataFrame:
+    """Merge source encounters and matching evidence into the translation dictionary."""
     taxon_index = master_indexes["taxon"]
     exact_scientific_index = master_indexes["scientific"]
     exact_common_index = master_indexes["common"]
@@ -373,6 +395,7 @@ def _accumulate_names(
 
     encounters: dict[tuple[str, str], dict[str, Any]] = {}
     example_columns = list(dict.fromkeys(source_columns.values()))
+    # Count and collect contexts together so repeated names retain every distinct example.
     for role, name_type in role_types.items():
         column = source_columns.get(role)
         if column is None:
@@ -416,6 +439,7 @@ def _accumulate_names(
     name_columns = list(
         dict.fromkeys(column for role, column in source_columns.items() if role != "family")
     )
+    # Candidate inference needs only unique name combinations; output later streams every observation.
     for _, source_row in source.drop_duplicates(subset=name_columns).iterrows():
         exact_scientific_targets: dict[str, pd.Series] = {}
         exact_scientific_evidence_fields: set[str] = set()
@@ -501,6 +525,7 @@ def _accumulate_names(
         row = rows[index]
         related_targets = exact_relationships.get(pair, {})
         candidate_targets = candidate_relationships.get(pair, {})
+        # Exact evidence can establish a match; candidate evidence remains review-only.
         if row.get("status") == "reject":
             row.update(_master_values(None, settings))
         elif row.get("status") == "approved" and related_targets:
@@ -592,6 +617,7 @@ def _finalize_stale_exact_matches(
     current_master_names: dict[str, dict[str, list[pd.Series]]],
     taxon_index: dict[str, pd.Series],
 ) -> pd.DataFrame:
+    """Convert stale exact rows to approved ID mappings or unresolved review rows."""
     rows = translations.to_dict("records")
     for row in rows:
         if row.get("status") != "exact_match":
@@ -599,6 +625,7 @@ def _finalize_stale_exact_matches(
         pair = _translation_key(row)
         if len(current_master_names.get(pair[1], {}).get(pair[0], [])) == 1:
             continue
+        # A renamed master label no longer proves an exact name, but its stable ID may remain valid.
         target = _master_row_for_id(row.get("master_taxon_id"), taxon_index)
         if target is None:
             row["status"] = "unapproved"
@@ -619,7 +646,7 @@ def match_names(
     settings: Any,
     translations: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """Look up source names in the project translation dictionary."""
+    """Return a source copy with master fields from approved, current dictionary mappings."""
     taxon_index = _taxon_index(master, settings)
     source_columns = _optional_source_columns(settings, source)
     if "scientific" not in source_columns:
@@ -673,6 +700,7 @@ def match_names(
 
 
 def _excel_value(value: Any) -> Any:
+    """Convert pandas and NumPy scalars to values supported by CSV and Excel writers."""
     if not _present(value):
         return None
     if isinstance(value, float) and value.is_integer():
@@ -690,6 +718,7 @@ def _write_translated_source(
     settings: Any,
     taxon_index: dict[str, pd.Series],
 ) -> dict[str, int]:
+    """Stream source rows to a translated CSV and return per-outcome counts."""
     if source_path.resolve() == output_path.resolve():
         raise ValueError("Translated output must not overwrite the source file")
 
@@ -715,6 +744,7 @@ def _write_translated_source(
     source_file = None
     stats = {"scientific": 0, "common": 0, "untranslated": 0, "rejected": 0}
     try:
+        # Keep the original observation stream intact instead of rebuilding it from name-only data.
         if source_path.suffix.casefold() == ".csv":
             source_file = source_path.open(encoding="utf-8-sig", newline="")
             source_rows = csv.reader(source_file)
@@ -731,6 +761,7 @@ def _write_translated_source(
             if name and name in header
         }
         output_header = [value for value in header if value not in MATCH_COLUMNS] + MATCH_COLUMNS
+        # Replace the destination only after the full output has been written successfully.
         with temp_path.open("w", encoding="utf-8-sig", newline="") as output_file:
             output_writer = csv.writer(output_file)
             output_writer.writerow(output_header)
@@ -790,6 +821,7 @@ def _add_translation_validations(
     master_reference: pd.DataFrame,
     settings: Any,
 ) -> None:
+    """Add spreadsheet validation lists backed by the current master reference sheet."""
     workbook = load_workbook(dictionary_path)
     translations_sheet = workbook["translations"]
     master_sheet = workbook["master"]
@@ -839,6 +871,7 @@ def _add_translation_validations(
 
 
 def _master_reference_frame(master: pd.DataFrame, settings: Any) -> pd.DataFrame:
+    """Return the master table with configured lookup columns first for dictionary review."""
     configured_columns = [
         settings.master_taxon_id,
         settings.master_sci_name,
@@ -853,8 +886,9 @@ def _master_reference_frame(master: pd.DataFrame, settings: Any) -> pd.DataFrame
 
 
 def translate(settings: Any) -> tuple[Path, Path]:
-    """Update the dictionary and write a translated CSV copy of the source."""
+    """Update the translation workbook and write the source's translated CSV; return both paths."""
     master = pd.read_excel(settings.master, sheet_name=settings.master_sheet)
+    # Share validated indexes across migration, accumulation, and finalization to avoid rescanning.
     master_indexes = _master_indexes(master, settings)
     source_path = Path(settings.source)
     source_is_csv = source_path.suffix.casefold() == ".csv"
@@ -866,6 +900,7 @@ def translate(settings: Any) -> tuple[Path, Path]:
     source_columns = _optional_source_columns(settings, pd.DataFrame(columns=source_headers))
     if "scientific" not in source_columns:
         raise KeyError("A configured source scientific-name column is required")
+    # Read configured name and context fields here; the writer streams all original columns later.
     source_read_columns = list(dict.fromkeys(source_columns.values()))
     if source_is_csv:
         source = pd.read_csv(
